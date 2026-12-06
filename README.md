@@ -1,5 +1,7 @@
 # Pose Library
 
+[Versione italiana](README.it.md)
+
 **A local-first computer-vision app for finding illustrated poses from your own reference library.**
 
 Import pages from PDFs, image folders, or CBZ/ZIP archives. Review and correct detected figures, then compare a photo pose with your accepted references—or browse the collection for inspiration. The app runs on your computer; no manga collection or sample source pages are included.
@@ -36,6 +38,8 @@ The editor overlays the skeleton on the source page. Adjust joints by dragging o
 
 ## How it works
 
+When you open Pose Library in your browser, FastAPI renders the page with Jinja and serves its JavaScript and CSS from `/static`. The browser uses that same local server to upload files, save edits, and fetch results through `/api/`.
+
 ```text
 PDF / image / CBZ
        │
@@ -51,10 +55,9 @@ Human review and correction → accepted panel catalog
 Photo → pose estimation → body-joint matching
 ```
 
-- **Illustrated pages:** a HumanArt-trained YOLOX detector finds people, followed by RTMPose body estimation. No full-page fallback skeleton is created when no person is detected.
-- **Query photos:** MediaPipe estimates up to eight poses per image.
-- **Matching:** compare the 12 shared shoulder, elbow, wrist, hip, knee, and ankle landmarks. Confidence scores suppress uncertain joints; image aspect ratio, scale, and translation are accounted for. Partial matches require at least four shared body landmarks and receive a coverage penalty.
-- **Persistence:** SQLite stores collections, provenance, review state, and pose records. Rendered pages are kept in a local assets directory and served through catalog-backed routes.
+1. **Import.** FastAPI receives the files as multipart form data, checks their types and sizes, and stages them locally. It queues the import with `ImportManager` and returns HTTP `202 Accepted` with a job ID. The library polls for progress while a background worker renders pages and segments them into panels. A HumanArt-trained YOLOX model detects people, then RTMPose estimates a skeleton for each detected figure.
+2. **Review.** The editor loads the source image through a catalog-backed route and sends crop, joint, and review changes as JSON. FastAPI uses Pydantic to validate the request fields, and the route checks the crop and joint coordinates against the page before saving the edits. SQLite stores collection metadata, provenance, review status, and pose records. Rendered page images live in a local assets directory.
+3. **Search.** The browser sends the photo and optional filters as multipart form data. MediaPipe estimates up to eight poses in the photo, and the catalog ranks accepted panels by pose distance. Matching compares 12 shared landmarks at the shoulders, elbows, wrists, hips, knees, and ankles. It accounts for confidence, image aspect ratio, scale, and translation. Partial matches require at least four shared landmarks and receive a coverage penalty. FastAPI returns the ranked matches with distances, image URLs, and coordinates for highlighting the matched pose. The app uses the photo only for that request.
 
 ## Technology
 
@@ -79,7 +82,9 @@ python scripts/setup_pose_models.py
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Use one server worker per local library. For a different data location, set `POSE_DATA_DIR`; for model assets, set `POSE_MODEL_DIR`.
+Uvicorn loads the FastAPI application from `app/main.py`. On startup, FastAPI initializes the SQLite catalog, starts the import manager, and warms up the photo pose detector. On shutdown, it closes the import manager and pose detectors. Use one Uvicorn worker per local library so a single import manager handles its jobs.
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). To change where the app stores data, set `POSE_DATA_DIR`. To change where it loads models from, set `POSE_MODEL_DIR`.
 
 ## Verify
 
@@ -99,14 +104,14 @@ The tests cover imports, review and correction, search ranking and filters, canc
 
 ## API
 
-Interactive API documentation is available at `/docs` while the app is running.
+While the app is running, you can inspect request fields and try endpoints in [Swagger UI](http://127.0.0.1:8000/docs). The [OpenAPI schema](http://127.0.0.1:8000/openapi.json) is also available as JSON.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /api/datasets/{id}/imports` | Start a background import from uploaded files |
-| `GET /api/imports/{id}` / `POST /api/imports/{id}/cancel` | Check progress or cancel an import |
-| `POST /api/datasets/{id}/accept-detected` | Bulk-accept detected panels, skipping exact image duplicates |
-| `GET` / `PATCH /api/panels/{id}` | Read or update panel review data |
+| `POST /api/datasets/{dataset_id}/imports` | Start a background import from uploaded files |
+| `GET /api/imports/{job_id}` / `POST /api/imports/{job_id}/cancel` | Check progress or cancel an import |
+| `POST /api/datasets/{dataset_id}/accept-detected` | Bulk-accept detected panels, skipping exact image duplicates |
+| `GET /api/panels/{panel_id}` / `PATCH /api/panels/{panel_id}` | Read or update panel review data |
 | `POST /api/search` | Match an uploaded photo against accepted panels |
 
 ## Data location
